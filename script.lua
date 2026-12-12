@@ -1,20 +1,16 @@
 --[[
     ╔══════════════════════════════════════════════════════════════════════╗
-    ║   TOP STORE  ·  v1        aim / silent / esp / player / visual       ║
-    ║   discord.gg/WP7fPH85rt      F1 = menu      حقوق محفوظة              ║
+    ║   TOP STORE  ·  v1        aim / silent / esp / radar / players        ║
+    ║   discord.gg/WP7fPH85rt      F1 = menu      حقوق محفوظة               ║
     ╚══════════════════════════════════════════════════════════════════════╝
+    fixes: mouse-keybinds · menu no longer closes on click · real mouse aim
+           · silent aim returns proper hit position · UnitRay hook · radar
 ]]
 
---=====================================================================
--- CLEAN PREVIOUS
---=====================================================================
 if getgenv().TopStoreV1 and getgenv().TopStoreV1.Unload then
     pcall(getgenv().TopStoreV1.Unload)
 end
 
---=====================================================================
--- SERVICES
---=====================================================================
 local Players    = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS        = game:GetService("UserInputService")
@@ -23,6 +19,7 @@ local Http       = game:GetService("HttpService")
 local Workspace  = game:GetService("Workspace")
 
 local LP = Players.LocalPlayer
+local Mouse = LP:GetMouse()
 local Camera = Workspace.CurrentCamera
 
 Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
@@ -30,29 +27,50 @@ Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
 end)
 
 --=====================================================================
+-- KEY DESCRIPTORS (keyboard + mouse buttons)
+--=====================================================================
+local function K(code) return { code = code } end
+local function M(btn) return { mouse = btn } end
+
+local function keyName(k)
+    if k.mouse then
+        if k.mouse == Enum.UserInputType.MouseButton1 then return "LMB" end
+        if k.mouse == Enum.UserInputType.MouseButton2 then return "RMB" end
+        return "MMB"
+    end
+    return k.code and k.code.Name or "?"
+end
+
+local function keyMatch(input, k)
+    if k.mouse then return input.UserInputType == k.mouse end
+    return k.code ~= nil and input.KeyCode == k.code
+end
+
+--=====================================================================
 -- CONFIG
 --=====================================================================
 local Config = {
     aim = {
-        enabled = false, key = Enum.KeyCode.C, mode = "Hold",
-        fov = 140, smooth = 6, part = "Head", prediction = 0.12,
+        enabled = false, key = M(Enum.UserInputType.MouseButton2), mode = "Hold",
+        method = "Mouse", fov = 150, smooth = 5, part = "Head", prediction = 0.14,
         maxDist = 900, teamCheck = true, wallCheck = true, crosshair = true,
+        sticky = 0.18, priority = "Crosshair",
     },
     silent = {
-        enabled = false, key = Enum.KeyCode.X, always = false, mode = "Full",
-        fov = 160, prediction = 0.12, maxDist = 900, teamCheck = true, wallCheck = true,
+        enabled = false, key = K(Enum.KeyCode.X), always = false, mode = "Full",
+        fov = 180, prediction = 0.14, maxDist = 900, teamCheck = true, wallCheck = true,
         hooks = true,
     },
     esp = {
         enabled = false, box = true, name = true, health = true, distance = true,
-        tracer = true, chams = true, maxDist = 800, teamCheck = true, smooth = 6,
-        textSize = 11, tracerFrom = "Bottom", chamsAlpha = 0.72,
+        tracer = true, chams = true, radar = false, maxDist = 900, teamCheck = true,
+        smooth = 6, textSize = 11, tracerFrom = "Bottom", chamsAlpha = 0.72,
     },
     visual = {
         watermark = true, notifications = true, fovCircle = true,
         accent = Color3.fromRGB(146, 92, 255),
     },
-    perf = { espHz = 60 },
+    perf = { espHz = 45 },
 }
 
 local Theme = {
@@ -61,14 +79,13 @@ local Theme = {
     stroke = Color3.fromRGB(36, 36, 48), text = Color3.fromRGB(238, 238, 246),
     dim = Color3.fromRGB(126, 128, 148), accent = Config.visual.accent,
     green = Color3.fromRGB(84, 214, 141), red = Color3.fromRGB(255, 88, 98),
-    blue = Color3.fromRGB(84, 160, 255),
 }
 
 local DISCORD = "https://discord.gg/WP7fPH85rt"
 local CONFIG_FILE = "topstore_v1.json"
 
 --=====================================================================
--- RUNTIME STATE
+-- STATE
 --=====================================================================
 local Connections = {}
 local function bind(sig, fn)
@@ -81,21 +98,11 @@ local MenuOpen, AimKeyDown, AimToggled = false, false, false
 local SilentKeyDown, SilentToggled = false, false
 local AwaitingKey = nil
 local Bypass = false
-local SilentCF, SilentHit, SilentRay, SilentPart
+local SilentCF, SilentHit, SilentRay, SilentPart, SilentUnitRay
 local Ignore = {}
 local HooksReady = false
 local MT, OldIndex, OldNamecall
-local LoopErrors = 0
-
-local function safeLoop(fn)
-    local ok, err = pcall(fn)
-    if not ok then
-        LoopErrors += 1
-        if LoopErrors == 120 then
-            warn("[TOP STORE] loop errors: " .. tostring(err))
-        end
-    end
-end
+local StickyTarget, StickyUntil = nil, 0
 
 local function realCF()
     Bypass = true
@@ -104,18 +111,29 @@ local function realCF()
     return (ok and cf) or Camera.CFrame
 end
 
+-- reference point: crosshair center when mouse locked, cursor otherwise
+local function refPoint()
+    if UIS.MouseBehavior == Enum.MouseBehavior.LockCenter and not MenuOpen then
+        local vp = Camera.ViewportSize
+        return Vector2.new(vp.X / 2, vp.Y / 2)
+    end
+    local ok, p = pcall(function() return UIS:GetMouseLocation() end)
+    if ok and p then return p end
+    local vp = Camera.ViewportSize
+    return Vector2.new(vp.X / 2, vp.Y / 2)
+end
+
 local Accented = {}
 local function accent(inst, prop) table.insert(Accented, { inst, prop }) end
 local function applyAccent(col)
     Theme.accent = col
     Config.visual.accent = col
     for _, e in ipairs(Accented) do pcall(function() e[1][e[2]] = col end) end
-    for _, d in pairs(TabRefs) do d.icon.TextColor3 = Theme.dim end
-    if TabRefs[CurrentTab] then TabRefs[CurrentTab].icon.TextColor3 = Theme.accent end
+    for n, d in pairs(TabRefs) do d.icon.TextColor3 = n == CurrentTab and col or Theme.dim end
 end
 
 --=====================================================================
--- GUI CONTAINER
+-- GUI ROOT
 --=====================================================================
 local function guiParent()
     if gethui then
@@ -134,7 +152,7 @@ Root.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 Root.Parent = guiParent()
 
 --=====================================================================
--- ELEMENT HELPERS
+-- HELPERS
 --=====================================================================
 local function mk(class, props, parent)
     local i = Instance.new(class)
@@ -144,10 +162,7 @@ local function mk(class, props, parent)
 end
 local function corner(i, r) mk("UICorner", { CornerRadius = UDim.new(0, r or 8) }, i); return i end
 local function stroke(i, c, t, tr)
-    return mk("UIStroke", {
-        Color = c or Theme.stroke, Thickness = t or 1, Transparency = tr or 0,
-        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-    }, i)
+    return mk("UIStroke", { Color = c or Theme.stroke, Thickness = t or 1, Transparency = tr or 0 }, i)
 end
 local function pad(i, p)
     return mk("UIPadding", {
@@ -181,13 +196,11 @@ local function notify(title, text, dur)
     corner(card, 8)
     stroke(card, Theme.accent, 1, 0.55)
     pad(card, 8)
-
     local bar = mk("Frame", {
         Size = UDim2.new(0, 3, 1, -12), Position = UDim2.new(0, 0, 0, 6),
         BackgroundColor3 = Theme.accent, BorderSizePixel = 0,
     }, card)
     corner(bar, 2)
-
     mk("TextLabel", {
         Position = UDim2.new(0, 10, 0, 0), Size = UDim2.new(1, -14, 0, 15),
         BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 12,
@@ -199,7 +212,6 @@ local function notify(title, text, dur)
         TextColor3 = Theme.dim, TextXAlignment = Enum.TextXAlignment.Left,
         TextWrapped = true, Text = text,
     }, card)
-
     Tween:Create(card, TweenInfo.new(0.18), { BackgroundTransparency = 0.06 }):Play()
     task.delay(dur or 3, function()
         local t = Tween:Create(card, TweenInfo.new(0.2), { BackgroundTransparency = 1 })
@@ -238,7 +250,6 @@ mk("TextLabel", {
     BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 15,
     TextColor3 = Theme.text, TextXAlignment = Enum.TextXAlignment.Left, Text = "TOP STORE",
 }, Header)
-
 local vTag = mk("TextLabel", {
     Position = UDim2.new(0, 106, 0, 15), Size = UDim2.fromOffset(26, 16),
     BackgroundColor3 = Theme.accent, BackgroundTransparency = 0.8,
@@ -265,11 +276,9 @@ local function miniBtn(txt, x, cb)
     b.MouseButton1Click:Connect(cb)
     return b
 end
-
 miniBtn("✕", -12, function() setMenu(false) end)
 miniBtn("−", -44, function() setMenu(false) end)
 
--- sidebar
 local Sidebar = mk("Frame", {
     Size = UDim2.new(0, 158, 1, -80), Position = UDim2.new(0, 0, 0, 48),
     BackgroundColor3 = Theme.panel, BackgroundTransparency = 0.5, BorderSizePixel = 0,
@@ -285,7 +294,6 @@ local TabHolder = mk("Frame", {
 }, Sidebar)
 vlist(TabHolder, 4)
 
--- discord footer
 local Foot = mk("Frame", {
     AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0),
     Size = UDim2.new(0, 158, 0, 34), BackgroundTransparency = 1,
@@ -300,14 +308,7 @@ local DiscIcon = mk("Frame", {
     BackgroundColor3 = Color3.fromRGB(88, 101, 242), BorderSizePixel = 0,
 }, DiscRow)
 corner(DiscIcon, 4)
-mk("TextLabel", {
-    Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
-    Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = Color3.new(1, 1, 1), Text = "D",
-}, DiscIcon)
-mk("ImageLabel", {
-    Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
-    Image = "rbxassetid://5348707020", ScaleType = Enum.ScaleType.Fit,
-}, DiscIcon)
+mk("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = "rbxassetid://5348707020", ScaleType = Enum.ScaleType.Fit }, DiscIcon)
 mk("TextLabel", {
     Position = UDim2.new(0, 22, 0, 0), Size = UDim2.new(1, -22, 1, 0),
     BackgroundTransparency = 1, Font = Enum.Font.GothamMedium, TextSize = 11,
@@ -318,7 +319,6 @@ DiscRow.MouseButton1Click:Connect(function()
     notify("Discord", DISCORD, 4)
 end)
 
--- content
 local Content = mk("Frame", {
     Position = UDim2.new(0, 158, 0, 48), Size = UDim2.new(1, -158, 1, -48),
     BackgroundTransparency = 1,
@@ -430,7 +430,6 @@ end
 local function toggle(parent, text, default, cb, sub)
     local r = row(parent, sub and 32 or 30)
     rowLabel(r, text, sub)
-
     local on = default and true or false
     local track = mk("Frame", {
         AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0),
@@ -445,7 +444,6 @@ local function toggle(parent, text, default, cb, sub)
     }, track)
     corner(knob, 6)
     local click = mk("TextButton", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "" }, r)
-
     local api = {}
     function api.Set(v)
         on = v and true or false
@@ -488,7 +486,6 @@ local function slider(parent, text, min, max, default, cb, fmt, sub)
         TextXAlignment = Enum.TextXAlignment.Right,
     }, h)
     accent(vLbl, "TextColor3")
-
     local track = mk("Frame", {
         Position = UDim2.new(0, 10, 0, sub and 32 or 26), Size = UDim2.new(1, -20, 0, 4),
         BackgroundColor3 = Theme.stroke, BorderSizePixel = 0,
@@ -507,7 +504,6 @@ local function slider(parent, text, min, max, default, cb, fmt, sub)
     local value = default
     local f = fmt or function(v) return tostring(math.floor(v)) end
     local api = {}
-
     local function render()
         local p = math.clamp((value - min) / (max - min), 0, 1)
         fill.Size = UDim2.new(p, 0, 1, 0)
@@ -535,21 +531,18 @@ local function slider(parent, text, min, max, default, cb, fmt, sub)
         fromX(UIS:GetMouseLocation().X)
     end)
     bind(UIS.InputChanged, function(i)
-        if dragging and i.UserInputType == Enum.UserInputType.MouseMovement then
-            fromX(i.Position.X)
-        end
+        if dragging and i.UserInputType == Enum.UserInputType.MouseMovement then fromX(i.Position.X) end
     end)
     bind(UIS.InputEnded, function(i)
         if i.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
     end)
-
     render()
     return api
 end
 
-local function dropdown(parent, text, options, default, cb)
-    local r = row(parent)
-    rowLabel(r, text)
+local function dropdown(parent, text, options, default, cb, sub)
+    local r = row(parent, sub and 32 or 30)
+    rowLabel(r, text, sub)
     local cur = default or options[1]
     local disp = mk("TextLabel", {
         AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0),
@@ -564,7 +557,7 @@ local function dropdown(parent, text, options, default, cb)
     click.MouseButton1Click:Connect(function()
         if pop then pop:Destroy(); pop = nil; return end
         local relY = r.AbsolutePosition.Y - Main.AbsolutePosition.Y
-        local down = (relY + 200) < Main.AbsoluteSize.Y
+        local down = (relY + 210) < Main.AbsoluteSize.Y
         pop = mk("Frame", {
             Position = UDim2.fromOffset(r.AbsolutePosition.X - Main.AbsolutePosition.X + 4,
                 relY + (down and 32 or -(#options * 24 + 8))),
@@ -598,28 +591,29 @@ local function dropdown(parent, text, options, default, cb)
     return api
 end
 
-local function keybind(parent, text, default, cb)
-    local r = row(parent)
-    rowLabel(r, text)
+-- keybind that accepts keyboard AND mouse buttons
+local function keybind(parent, text, default, cb, sub)
+    local r = row(parent, sub and 32 or 30)
+    rowLabel(r, text, sub)
     local b = mk("TextButton", {
         AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0),
         Size = UDim2.fromOffset(70, 20), BackgroundColor3 = Theme.panel,
         AutoButtonColor = false, Font = Enum.Font.GothamBold, TextSize = 10,
-        TextColor3 = Theme.accent, Text = default.Name,
+        TextColor3 = Theme.accent, Text = keyName(default),
     }, r)
     corner(b, 5)
     stroke(b, Theme.stroke, 1, 0)
     local key = default
     b.MouseButton1Click:Connect(function()
-        b.Text = "..."
+        b.Text = "…"
         AwaitingKey = function(k)
             key = k
-            b.Text = k.Name
+            b.Text = keyName(k)
             if cb then task.spawn(cb, k) end
         end
     end)
     local api = {}
-    function api.Set(k) key = k; b.Text = k.Name; if cb then task.spawn(cb, k) end end
+    function api.Set(k) key = k; b.Text = keyName(k); if cb then task.spawn(cb, k) end end
     function api.Get() return key end
     return api
 end
@@ -642,16 +636,15 @@ local function button(parent, text, cb, hot)
 end
 
 local function textRow(parent, text)
-    local l = mk("TextLabel", {
+    return mk("TextLabel", {
         Size = UDim2.new(1, 0, 0, 18), BackgroundTransparency = 1,
         Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = Theme.dim,
         TextXAlignment = Enum.TextXAlignment.Left, Text = text,
     }, parent)
-    return l
 end
 
 --=====================================================================
--- TARGET LOGIC
+-- TARGETING
 --=====================================================================
 local function getChar(p)
     local c = p.Character
@@ -691,15 +684,14 @@ local function partOf(char, mode)
     return best
 end
 
-local function findTarget(fov, teamCheck, wallCheck, maxDist, mode, pred)
+local function findTarget(fov, teamCheck, wallCheck, maxDist, mode, pred, priority)
     local org = realCF().Position
-    local vp = Camera.ViewportSize
-    local center = Vector2.new(vp.X / 2, vp.Y / 2)
-    local best, bd, bpos
+    local ref = refPoint()
+    local best, bs, bpos, bpart, bhp
 
     for _, p in ipairs(Players:GetPlayers()) do
         if p ~= LP and not Ignore[p] then
-            local char = getChar(p)
+            local char, hum = getChar(p)
             if char and not (teamCheck and LP.Team and p.Team == LP.Team) then
                 local part = partOf(char, mode)
                 if part then
@@ -708,10 +700,14 @@ local function findTarget(fov, teamCheck, wallCheck, maxDist, mode, pred)
                         local pos = part.Position + part.AssemblyLinearVelocity * pred * (dist / 90)
                         local scr, on = Camera:WorldToViewportPoint(pos)
                         if on and scr.Z > 0 then
-                            local d = (Vector2.new(scr.X, scr.Y) - center).Magnitude
-                            if d <= fov and (not bd or d < bd) then
-                                if not wallCheck or los(org, pos, char) then
-                                    best, bd, bpos = part, d, pos
+                            local d = (Vector2.new(scr.X, scr.Y) - ref).Magnitude
+                            if d <= fov then
+                                local score = (priority == "Health") and hum.Health
+                                    or (priority == "Distance") and dist or d
+                                if not bs or score < bs then
+                                    if not wallCheck or los(org, pos, char) then
+                                        best, bs, bpos, bpart, bhp = p, score, pos, part, hum.Health
+                                    end
                                 end
                             end
                         end
@@ -720,7 +716,7 @@ local function findTarget(fov, teamCheck, wallCheck, maxDist, mode, pred)
             end
         end
     end
-    return best, bpos
+    return best, bpos, bpart
 end
 
 --=====================================================================
@@ -731,8 +727,7 @@ local function installHooks()
     if not (getrawmetatable and newcclosure and getnamecallmethod) then return false end
     MT = getrawmetatable(game)
     if not MT then return false end
-    local ok = pcall(setreadonly, MT, false)
-    if not ok then return false end
+    if not pcall(setreadonly, MT, false) then return false end
 
     OldIndex = MT.__index
     OldNamecall = MT.__namecall
@@ -748,15 +743,16 @@ local function installHooks()
                     if key == "Hit" and SilentHit then return SilentHit end
                     if key == "Target" and SilentPart then return SilentPart end
                 end
+                if key == "UnitRay" and SilentUnitRay then return SilentUnitRay end
             end
         end
         return OldIndex(self, key)
     end
 
     MT.__namecall = newcclosure(function(self, ...)
-        if not Bypass and Config.silent.enabled and Config.silent.hooks and SilentRay and self == Camera then
+        if not Bypass and Config.silent.enabled and Config.silent.hooks and self == Camera then
             local m = getnamecallmethod()
-            if m == "ScreenPointToRay" or m == "ViewportPointToRay" then
+            if SilentRay and (m == "ScreenPointToRay" or m == "ViewportPointToRay") then
                 return SilentRay
             end
         end
@@ -777,14 +773,37 @@ local function removeHooks()
     HooksReady = false
 end
 
-Mouse = LP:GetMouse()
-
 --=====================================================================
--- ESP
+-- ESP + RADAR
 --=====================================================================
 local EspHolder = mk("Frame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 4 }, Root)
 local ESP = {}
 local clearAllESP
+
+local Radar = mk("Frame", {
+    Position = UDim2.new(0, 16, 0, 42), Size = UDim2.fromOffset(128, 128),
+    BackgroundColor3 = Theme.bg, BackgroundTransparency = 0.25, BorderSizePixel = 0,
+    Visible = false, ZIndex = 6,
+}, Root)
+corner(Radar, 64)
+local radarStroke = stroke(Radar, Theme.accent, 1, 0.5)
+accent(radarStroke, "Color")
+mk("Frame", {
+    AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+    Size = UDim2.fromOffset(3, 3), BackgroundColor3 = Theme.accent, BorderSizePixel = 0,
+}, Radar)
+local RadarDots = {}
+
+local function ensureDot(p)
+    if RadarDots[p] then return RadarDots[p] end
+    local d = mk("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(5, 5),
+        BackgroundColor3 = Theme.red, BorderSizePixel = 0, Visible = false,
+    }, Radar)
+    corner(d, 3)
+    RadarDots[p] = d
+    return d
+end
 
 local function ensureESP(p)
     if ESP[p] then return ESP[p] end
@@ -792,6 +811,7 @@ local function ensureESP(p)
     d.box = mk("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1, Visible = false, ZIndex = 4 }, EspHolder)
     corner(d.box, 2)
     d.stroke = stroke(d.box, Theme.accent, 1, 0.12)
+    accent(d.stroke, "Color")
 
     d.name = mk("TextLabel", {
         AnchorPoint = Vector2.new(0.5, 1), BackgroundTransparency = 1,
@@ -822,6 +842,7 @@ local function ensureESP(p)
         AnchorPoint = Vector2.new(0, 0.5), BackgroundColor3 = Theme.accent,
         BackgroundTransparency = 0.35, BorderSizePixel = 0, Visible = false, ZIndex = 3,
     }, EspHolder)
+    accent(d.tracer, "BackgroundColor3")
 
     ESP[p] = d
     return d
@@ -838,16 +859,23 @@ end
 
 local function dropESP(p)
     local d = ESP[p]
-    if not d then return end
-    for _, i in ipairs({ d.box, d.name, d.dist, d.hpBack, d.tracer }) do
-        if i then i:Destroy() end
+    if d then
+        for _, i in ipairs({ d.box, d.name, d.dist, d.hpBack, d.tracer }) do
+            if i then i:Destroy() end
+        end
+        if d.highlight then d.highlight:Destroy() end
+        ESP[p] = nil
     end
-    if d.highlight then d.highlight:Destroy() end
-    ESP[p] = nil
+    local dot = RadarDots[p]
+    if dot then dot:Destroy(); RadarDots[p] = nil end
 end
 
 function clearAllESP()
     for p in pairs(ESP) do dropESP(p) end
+    for p in pairs(RadarDots) do
+        RadarDots[p]:Destroy()
+        RadarDots[p] = nil
+    end
 end
 
 local espAcc = 0
@@ -857,108 +885,127 @@ bind(RunService.Heartbeat, function(dt)
     espAcc = 0
     if not Config.esp.enabled then return end
 
-    safeLoop(function()
-        local org = realCF().Position
+    local okAll, err = pcall(function()
+        local cf = realCF()
+        local org = cf.Position
         local vp = Camera.ViewportSize
+        local right, fwd = cf.RightVector, cf.LookVector
+
+        Radar.Visible = Config.esp.radar
+        if Config.esp.radar then
+            for p, dot in pairs(RadarDots) do
+                if not p.Parent then dot:Destroy(); RadarDots[p] = nil end
+            end
+        end
 
         for _, p in ipairs(Players:GetPlayers()) do
-            if p ~= LP then
+            if p ~= LP and not Ignore[p] then
                 local char, hum = getChar(p)
                 local d = ESP[p]
-                local ok = char ~= nil and not Ignore[p]
-                if ok and Config.esp.teamCheck and LP.Team and p.Team == LP.Team then ok = false end
+                local valid = char ~= nil
+                if valid and Config.esp.teamCheck and LP.Team and p.Team == LP.Team then valid = false end
 
-                if ok then
-                    local root = char:FindFirstChild("HumanoidRootPart")
+                local root = char and char:FindFirstChild("HumanoidRootPart")
+                local dist = root and (root.Position - org).Magnitude or math.huge
+
+                if valid and root and dist <= Config.esp.maxDist then
+                    -- radar
+                    if Config.esp.radar then
+                        local dot = ensureDot(p)
+                        local rel = root.Position - org
+                        local rx, fy = rel:Dot(right), rel:Dot(fwd)
+                        local scale = 56 / math.max(Config.esp.maxDist * 0.35, 1)
+                        local px = math.clamp(rx * scale, -56, 56)
+                        local py = math.clamp(-fy * scale, -56, 56)
+                        dot.Position = UDim2.new(0.5, px, 0.5, py)
+                        dot.Visible = true
+                        dot.BackgroundColor3 = (LP.Team and p.Team == LP.Team) and Theme.green or Theme.red
+                    end
+
                     local head = char:FindFirstChild("Head") or root
-                    local dist = root and (root.Position - org).Magnitude or math.huge
+                    local tw = head.Position + Vector3.new(0, 0.55, 0)
+                    local bw = root.Position - Vector3.new(0, root.Size.Y * 0.5 + 1.1, 0)
+                    local t, tOn = Camera:WorldToViewportPoint(tw)
+                    local b, bOn = Camera:WorldToViewportPoint(bw)
 
-                    if root and head and dist <= Config.esp.maxDist then
+                    if tOn and bOn and t.Z > 0 and b.Z > 0
+                        and t.X > -100 and t.X < vp.X + 100 and t.Y > -100 and t.Y < vp.Y + 100 then
                         d = ensureESP(p)
-                        local tw = head.Position + Vector3.new(0, 0.55, 0)
-                        local bw = root.Position - Vector3.new(0, root.Size.Y * 0.5 + 1.1, 0)
-                        local t, tOn = Camera:WorldToViewportPoint(tw)
-                        local b, bOn = Camera:WorldToViewportPoint(bw)
+                        local hh = math.abs(b.Y - t.Y)
+                        local ww = math.max(hh * 0.52, 12)
+                        local tp = Vector2.new((t.X + b.X) / 2, (t.Y + b.Y) / 2)
+                        local ts = Vector2.new(ww, hh)
+                        local a = math.clamp(dt * (1 / math.max(Config.esp.smooth, 1)) * 16, 0, 1)
+                        d.pos = d.pos and d.pos:Lerp(tp, a) or tp
+                        d.size = d.size and d.size:Lerp(ts, a) or ts
 
-                        if tOn and bOn and t.Z > 0 and b.Z > 0 then
-                            local h = math.abs(b.Y - t.Y)
-                            local w = math.max(h * 0.52, 12)
-                            local tp = Vector2.new((t.X + b.X) / 2, (t.Y + b.Y) / 2)
-                            local ts = Vector2.new(w, h)
-                            local a = math.clamp(dt * (1 / math.max(Config.esp.smooth, 1)) * 16, 0, 1)
-                            d.pos = d.pos and d.pos:Lerp(tp, a) or tp
-                            d.size = d.size and d.size:Lerp(ts, a) or ts
+                        local top = d.pos.Y - d.size.Y / 2
+                        local bot = d.pos.Y + d.size.Y / 2
 
-                            local top = d.pos.Y - d.size.Y / 2
-                            local bot = d.pos.Y + d.size.Y / 2
+                        d.box.Visible = Config.esp.box
+                        d.box.Size = UDim2.fromOffset(d.size.X, d.size.Y)
+                        d.box.Position = UDim2.fromOffset(d.pos.X, d.pos.Y)
 
-                            d.box.Visible = Config.esp.box
-                            d.box.Size = UDim2.fromOffset(d.size.X, d.size.Y)
-                            d.box.Position = UDim2.fromOffset(d.pos.X, d.pos.Y)
+                        d.name.Visible = Config.esp.name
+                        d.name.Position = UDim2.fromOffset(d.pos.X, top - 2)
+                        d.name.Text = p.DisplayName
+                        d.name.TextSize = Config.esp.textSize
 
-                            d.name.Visible = Config.esp.name
-                            d.name.Position = UDim2.fromOffset(d.pos.X, top - 2)
-                            d.name.Text = p.DisplayName
-                            d.name.TextSize = Config.esp.textSize
+                        d.dist.Visible = Config.esp.distance
+                        d.dist.Position = UDim2.fromOffset(d.pos.X, bot + 2)
+                        d.dist.Text = string.format("%dm", math.floor(dist))
 
-                            d.dist.Visible = Config.esp.distance
-                            d.dist.Position = UDim2.fromOffset(d.pos.X, bot + 2)
-                            d.dist.Text = string.format("%dm", math.floor(dist))
+                        d.hpBack.Visible = Config.esp.health
+                        d.hpBack.Size = UDim2.fromOffset(3, d.size.Y)
+                        d.hpBack.Position = UDim2.fromOffset(d.pos.X - d.size.X / 2 - 6, d.pos.Y)
+                        local hp = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+                        d.hpFill.Size = UDim2.fromScale(1, hp)
+                        d.hpFill.BackgroundColor3 = Theme.red:Lerp(Theme.green, hp)
 
-                            d.hpBack.Visible = Config.esp.health
-                            d.hpBack.Size = UDim2.fromOffset(3, d.size.Y)
-                            d.hpBack.Position = UDim2.fromOffset(d.pos.X - d.size.X / 2 - 6, d.pos.Y)
-                            local hp = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
-                            d.hpFill.Size = UDim2.fromScale(1, hp)
-                            d.hpFill.BackgroundColor3 = Theme.red:Lerp(Theme.green, hp)
+                        d.tracer.Visible = Config.esp.tracer
+                        if Config.esp.tracer then
+                            local o = (Config.esp.tracerFrom == "Center")
+                                and Vector2.new(vp.X / 2, vp.Y / 2) or Vector2.new(vp.X / 2, vp.Y)
+                            local delta = Vector2.new(d.pos.X, top) - o
+                            d.tracer.Position = UDim2.fromOffset(o.X, o.Y)
+                            d.tracer.Size = UDim2.fromOffset(delta.Magnitude, 1)
+                            d.tracer.Rotation = math.deg(math.atan2(delta.Y, delta.X))
+                        end
 
-                            d.tracer.Visible = Config.esp.tracer
-                            if Config.esp.tracer then
-                                local o = (Config.esp.tracerFrom == "Center")
-                                    and Vector2.new(vp.X / 2, vp.Y / 2)
-                                    or Vector2.new(vp.X / 2, vp.Y)
-                                local delta = Vector2.new(d.pos.X, top) - o
-                                d.tracer.Position = UDim2.fromOffset(o.X, o.Y)
-                                d.tracer.Size = UDim2.fromOffset(delta.Magnitude, 1)
-                                d.tracer.Rotation = math.deg(math.atan2(delta.Y, delta.X))
+                        if Config.esp.chams then
+                            if not d.highlight or d.highlight.Parent ~= char then
+                                if d.highlight then d.highlight:Destroy() end
+                                d.highlight = mk("Highlight", {
+                                    FillColor = Theme.accent,
+                                    FillTransparency = Config.esp.chamsAlpha,
+                                    OutlineColor = Theme.accent,
+                                    OutlineTransparency = 0.2,
+                                    DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+                                }, char)
+                            else
+                                d.highlight.FillTransparency = Config.esp.chamsAlpha
                             end
-
-                            if Config.esp.chams then
-                                if not d.highlight or d.highlight.Parent ~= char then
-                                    if d.highlight then d.highlight:Destroy() end
-                                    d.highlight = mk("Highlight", {
-                                        FillColor = Theme.accent,
-                                        FillTransparency = Config.esp.chamsAlpha,
-                                        OutlineColor = Theme.accent,
-                                        OutlineTransparency = 0.2,
-                                        DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
-                                    }, char)
-                                else
-                                    d.highlight.FillColor = Theme.accent
-                                    d.highlight.OutlineColor = Theme.accent
-                                    d.highlight.FillTransparency = Config.esp.chamsAlpha
-                                end
-                            elseif d.highlight then
-                                d.highlight:Destroy(); d.highlight = nil
-                            end
-                        else
-                            hideESP(d)
+                        elseif d.highlight then
+                            d.highlight:Destroy(); d.highlight = nil
                         end
                     elseif d then
                         hideESP(d)
                     end
-                elseif d then
-                    hideESP(d)
+                else
+                    if d then hideESP(d) end
+                    local dot = RadarDots[p]
+                    if dot then dot.Visible = false end
                 end
             end
         end
     end)
+    if not okAll then warn("[TOP STORE] esp: " .. tostring(err)) end
 end)
 
 bind(Players.PlayerRemoving, function(p) dropESP(p) end)
 
 --=====================================================================
--- FOV CIRCLE + CROSSHAIR
+-- FOV / CROSSHAIR
 --=====================================================================
 local FovCircle = mk("Frame", {
     AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
@@ -966,6 +1013,7 @@ local FovCircle = mk("Frame", {
 }, Root)
 corner(FovCircle, 999)
 local FovStroke = stroke(FovCircle, Theme.accent, 1, 0.35)
+accent(FovStroke, "Color")
 
 local Cross = mk("Frame", {
     AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
@@ -977,75 +1025,134 @@ for _, cfg in ipairs({
     { UDim2.new(0.5, -4, 0, 1), UDim2.fromOffset(4, 1) },
     { UDim2.new(0.5, 0, 0, 1), UDim2.fromOffset(4, 1) },
 }) do
-    mk("Frame", {
-        Position = cfg[1], Size = cfg[2], BackgroundColor3 = Theme.accent, BorderSizePixel = 0,
-    }, Cross)
+    local c = mk("Frame", { Position = cfg[1], Size = cfg[2], BackgroundColor3 = Theme.accent, BorderSizePixel = 0 }, Cross)
+    accent(c, "BackgroundColor3")
 end
 
 --=====================================================================
--- RENDER LOOP (camera priority — no fighting with the camera module)
+-- SILENT STEP (runs BEFORE the camera so values are fresh for the frame)
 --=====================================================================
-local function renderStep(dt)
-    safeLoop(function()
+local function silentStep()
+    if not Config.silent.enabled then
+        SilentCF, SilentHit, SilentRay, SilentPart, SilentUnitRay = nil, nil, nil, nil, nil
+        return
+    end
+    local active = Config.silent.always or SilentKeyDown or SilentToggled
+    if not active then
+        SilentCF, SilentHit, SilentRay, SilentPart, SilentUnitRay = nil, nil, nil, nil, nil
+        return
+    end
+    local ok = pcall(function()
+        if not LP.Character or not LP.Character:FindFirstChildOfClass("Humanoid") then return end
+        local part, pos = findTarget(Config.silent.fov, Config.silent.teamCheck,
+            Config.silent.wallCheck, Config.silent.maxDist, "Head", Config.silent.prediction, "Crosshair")
+        if not (part and pos) then
+            SilentCF, SilentHit, SilentRay, SilentPart, SilentUnitRay = nil, nil, nil, nil, nil
+            return
+        end
+        local org = realCF().Position
+        SilentPart = part
+        SilentCF = CFrame.lookAt(org, pos)
+        -- mouse.Hit must carry the TARGET POSITION, not the camera position
+        SilentHit = CFrame.lookAt(pos, org)
+        SilentRay = Ray.new(org, (pos - org).Unit * 5000)
+        SilentUnitRay = SilentRay
+    end)
+    if not ok then
+        SilentCF, SilentHit, SilentRay, SilentPart, SilentUnitRay = nil, nil, nil, nil, nil
+    end
+end
+
+RunService:BindToRenderStep("TopStore_Silent", Enum.RenderPriority.Camera.Value - 5, silentStep)
+
+--=====================================================================
+-- AIM STEP (after camera)
+--=====================================================================
+local function aimStep(dt)
+    local ok = pcall(function()
         if not Camera then return end
-        local camCF = realCF()
-        local org = camCF.Position
 
-        local aimOn = Config.aim.enabled and (Config.aim.mode == "Always"
-            or (Config.aim.mode == "Hold" and AimKeyDown)
-            or (Config.aim.mode == "Toggle" and AimToggled))
-
-        local silOn = Config.silent.enabled and (Config.silent.always or SilentKeyDown or SilentToggled)
-
-        -- FOV / crosshair
+        local ref = refPoint()
         local showFov = (Config.aim.enabled or Config.silent.enabled) and Config.visual.fovCircle
         FovCircle.Visible = showFov
         Cross.Visible = Config.aim.enabled and Config.aim.crosshair
         if showFov then
             local r = math.max(Config.aim.enabled and Config.aim.fov or 0, Config.silent.enabled and Config.silent.fov or 0)
             FovCircle.Size = UDim2.fromOffset(r * 2, r * 2)
+            FovCircle.Position = UDim2.fromOffset(ref.X, ref.Y)
         end
+        Cross.Position = UDim2.fromOffset(ref.X, ref.Y)
 
-        if LP.Character and LP.Character:FindFirstChildOfClass("Humanoid") then
-            -- aimbot
-            if aimOn then
-                local part, pos = findTarget(Config.aim.fov, Config.aim.teamCheck,
-                    Config.aim.wallCheck, Config.aim.maxDist, Config.aim.part, Config.aim.prediction)
-                if pos then
-                    local alpha = math.clamp(dt * (1 / math.max(Config.aim.smooth, 1)) * 10, 0, 1)
-                    Camera.CFrame = camCF:Lerp(CFrame.lookAt(org, pos), alpha)
-                    camCF = Camera.CFrame
-                    org = camCF.Position
-                end
-            end
+        local on = Config.aim.enabled and (Config.aim.mode == "Always"
+            or (Config.aim.mode == "Hold" and AimKeyDown)
+            or (Config.aim.mode == "Toggle" and AimToggled))
+        if not on then StickyTarget = nil; return end
+        if not LP.Character or not LP.Character:FindFirstChildOfClass("Humanoid") then return end
 
-            -- silent aim
-            if silOn then
-                local part, pos = findTarget(Config.silent.fov, Config.silent.teamCheck,
-                    Config.silent.wallCheck, Config.silent.maxDist, "Head", Config.silent.prediction)
-                if pos then
-                    SilentPart = part
-                    SilentCF = CFrame.lookAt(org, pos)
-                    SilentHit = SilentCF
-                    SilentRay = Ray.new(org, (pos - org).Unit * 5000)
-                else
-                    SilentPart, SilentCF, SilentHit, SilentRay = nil, nil, nil, nil
+        -- sticky target keeps tracking the same player
+        local targetPos, targetPart
+        if StickyTarget and tick() < StickyUntil and StickyTarget.Parent then
+            local char, hum = getChar(StickyTarget)
+            if char and hum and (char.PrimaryPart or char:FindFirstChild("HumanoidRootPart")) then
+                local p = partOf(char, Config.aim.part)
+                if p then
+                    local org = realCF().Position
+                    local scr, vis = Camera:WorldToViewportPoint(p.Position)
+                    if vis and scr.Z > 0 and (Vector2.new(scr.X, scr.Y) - ref).Magnitude <= Config.aim.fov * 1.4 then
+                        targetPart = p
+                        targetPos = p.Position + p.AssemblyLinearVelocity * Config.aim.prediction
+                            * ((p.Position - org).Magnitude / 90)
+                    end
                 end
-            else
-                SilentPart, SilentCF, SilentHit, SilentRay = nil, nil, nil, nil
             end
         end
 
-        -- status
+        if not targetPos then
+            local t, pos, part = findTarget(Config.aim.fov, Config.aim.teamCheck,
+                Config.aim.wallCheck, Config.aim.maxDist, Config.aim.part,
+                Config.aim.prediction, Config.aim.priority)
+            if t then
+                StickyTarget = t
+                StickyUntil = tick() + Config.aim.sticky
+                targetPos, targetPart = pos, part
+            end
+        else
+            StickyUntil = tick() + Config.aim.sticky
+        end
+
+        if not targetPos then return end
+
+        local alpha = math.clamp(dt * (1 / math.max(Config.aim.smooth, 1)) * 12, 0, 1)
+
+        if Config.aim.method == "Mouse" and mousemoverel then
+            local scr, vis = Camera:WorldToViewportPoint(targetPos)
+            if vis and scr.Z > 0 then
+                local d = Vector2.new(scr.X, scr.Y) - ref
+                mousemoverel(d.X * alpha, d.Y * alpha)
+            end
+        else
+            local camCF = realCF()
+            Camera.CFrame = camCF:Lerp(CFrame.lookAt(camCF.Position, targetPos), alpha)
+        end
+    end)
+    if not ok then StickyTarget = nil end
+end
+
+RunService:BindToRenderStep("TopStore_Aim", Enum.RenderPriority.Camera.Value + 2, aimStep)
+
+--=====================================================================
+-- STATUS
+--=====================================================================
+bind(RunService.Heartbeat, function()
+    if not MenuOpen then return end
+    pcall(function()
         StatusLbl.Text = string.format("aim %s · silent %s · esp %s · %d players",
             Config.aim.enabled and "ON" or "off",
             Config.silent.enabled and "ON" or "off",
             Config.esp.enabled and "ON" or "off",
-            #Players:GetPlayers() - 1)
+            math.max(#Players:GetPlayers() - 1, 0))
     end)
-end
-
-RunService:BindToRenderStep("TopStore_v1_Render", Enum.RenderPriority.Camera.Value + 1, renderStep)
+end)
 
 --=====================================================================
 -- PAGES
@@ -1057,12 +1164,15 @@ toggle(AimPage, "Aimbot Enabled", Config.aim.enabled, function(v)
     Config.aim.enabled = v
     notify("Aimbot", v and "Enabled" or "Disabled", 1.2)
 end)
-keybind(AimPage, "Aim Key", Config.aim.key, function(k) Config.aim.key = k end)
+keybind(AimPage, "Aim Key", Config.aim.key, function(k) Config.aim.key = k end, "كلك يمين / يسار / أي زر")
+dropdown(AimPage, "Aim Method", { "Mouse", "Camera" }, Config.aim.method, function(v) Config.aim.method = v end, "Mouse = يحرك الماوس الحقيقي")
 dropdown(AimPage, "Trigger Mode", { "Hold", "Toggle", "Always" }, Config.aim.mode, function(v) Config.aim.mode = v end)
 slider(AimPage, "FOV", 20, 700, Config.aim.fov, function(v) Config.aim.fov = v end)
 slider(AimPage, "Smoothing", 1, 20, Config.aim.smooth, function(v) Config.aim.smooth = v end)
+slider(AimPage, "Sticky Lock", 0, 60, Config.aim.sticky * 100, function(v) Config.aim.sticky = v / 100 end, function(v) return string.format("%.2fs", v / 100) end)
 section(AimPage, "Target")
 dropdown(AimPage, "Target Part", { "Head", "HumanoidRootPart", "Nearest" }, Config.aim.part, function(v) Config.aim.part = v end)
+dropdown(AimPage, "Priority", { "Crosshair", "Distance", "Health" }, Config.aim.priority, function(v) Config.aim.priority = v end)
 slider(AimPage, "Prediction", 0, 100, Config.aim.prediction * 100, function(v) Config.aim.prediction = v / 100 end, function(v) return string.format("%.0f%%", v) end)
 slider(AimPage, "Max Distance", 50, 2500, Config.aim.maxDist, function(v) Config.aim.maxDist = v end)
 toggle(AimPage, "Team Check", Config.aim.teamCheck, function(v) Config.aim.teamCheck = v end)
@@ -1074,9 +1184,7 @@ tab("Silent", "S")
 section(SilPage, "Silent Aim")
 toggle(SilPage, "Silent Aim Enabled", Config.silent.enabled, function(v)
     Config.silent.enabled = v
-    if v then
-        if not installHooks() then notify("Silent Aim", "Executor lacks hooks — using camera snap", 4) end
-    end
+    if v and not installHooks() then notify("Silent Aim", "الإكسيوتور ما يدعم الهوكات", 4) end
     notify("Silent Aim", v and "Enabled" or "Disabled", 1.2)
 end, "الطلقات تروح للهدف بدون تحريك الكاميرا")
 keybind(SilPage, "Silent Key", Config.silent.key, function(k) Config.silent.key = k end)
@@ -1103,7 +1211,7 @@ tab("ESP", "E")
 section(EspPage, "Visuals")
 toggle(EspPage, "ESP Enabled", Config.esp.enabled, function(v)
     Config.esp.enabled = v
-    if not v then clearAllESP() end
+    if not v then clearAllESP(); Radar.Visible = false end
     notify("ESP", v and "Enabled" or "Disabled", 1.2)
 end)
 toggle(EspPage, "Box", Config.esp.box, function(v) Config.esp.box = v end)
@@ -1112,6 +1220,7 @@ toggle(EspPage, "Health Bar", Config.esp.health, function(v) Config.esp.health =
 toggle(EspPage, "Distance", Config.esp.distance, function(v) Config.esp.distance = v end)
 toggle(EspPage, "Tracer", Config.esp.tracer, function(v) Config.esp.tracer = v end)
 toggle(EspPage, "Chams", Config.esp.chams, function(v) Config.esp.chams = v end)
+toggle(EspPage, "Radar", Config.esp.radar, function(v) Config.esp.radar = v end, "رادار دائري حولك")
 section(EspPage, "Filter")
 slider(EspPage, "Max Distance", 50, 4000, Config.esp.maxDist, function(v) Config.esp.maxDist = v end)
 slider(EspPage, "Smoothing", 1, 15, Config.esp.smooth, function(v) Config.esp.smooth = v end)
@@ -1139,24 +1248,25 @@ local function refreshPlayers()
             corner(r, 6)
             local dot = mk("Frame", {
                 Position = UDim2.new(0, 10, 0.5, -4), Size = UDim2.fromOffset(8, 8),
-                BackgroundColor3 = Theme.green, BorderSizePixel = 0,
+                BackgroundColor3 = Ignore[p] and Theme.red or Theme.green, BorderSizePixel = 0,
             }, r)
             corner(dot, 4)
             local nm = mk("TextLabel", {
                 Position = UDim2.new(0, 26, 0, 0), Size = UDim2.new(1, -80, 1, 0),
                 BackgroundTransparency = 1, Font = Enum.Font.GothamMedium, TextSize = 11,
-                TextColor3 = Theme.text, TextXAlignment = Enum.TextXAlignment.Left,
-                Text = p.DisplayName .. "  @" .. p.Name,
+                TextColor3 = Ignore[p] and Theme.dim or Theme.text,
+                TextXAlignment = Enum.TextXAlignment.Left, Text = p.DisplayName .. "  @" .. p.Name,
             }, r)
             local st = mk("TextLabel", {
                 AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0),
                 Size = UDim2.new(0, 46, 0, 16), BackgroundTransparency = 1,
-                Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = Theme.dim,
+                Font = Enum.Font.GothamBold, TextSize = 10,
+                TextColor3 = Ignore[p] and Theme.red or Theme.dim,
                 TextXAlignment = Enum.TextXAlignment.Right,
                 Text = Ignore[p] and "ignored" or "target",
             }, r)
             r.MouseButton1Click:Connect(function()
-                Ignore[p] = not Ignore[p] or nil
+                Ignore[p] = (not Ignore[p]) or nil
                 st.Text = Ignore[p] and "ignored" or "target"
                 st.TextColor3 = Ignore[p] and Theme.red or Theme.dim
                 nm.TextColor3 = Ignore[p] and Theme.dim or Theme.text
@@ -1196,14 +1306,6 @@ local rgbR = slider(VisPage, "Red", 0, 255, 146, function() end)
 local rgbG = slider(VisPage, "Green", 0, 255, 92, function() end)
 local rgbB = slider(VisPage, "Blue", 0, 255, 255, function()
     applyAccent(Color3.fromRGB(rgbR.Get(), rgbG.Get(), rgbB.Get()))
-end)
-bind(RunService.Heartbeat, function()
-    if MenuOpen then
-        pcall(function()
-            local c = Color3.fromRGB(rgbR.Get(), rgbG.Get(), rgbB.Get())
-            if c ~= Theme.accent then applyAccent(c) end
-        end)
-    end
 end)
 section(VisPage, "Performance")
 slider(VisPage, "ESP Update Rate", 15, 120, Config.perf.espHz, function(v) Config.perf.espHz = v end, function(v) return v .. " Hz" end, "قللها لو اللعبة تعلّق")
@@ -1249,12 +1351,12 @@ end, true)
 
 section(SetPage, "Config")
 button(SetPage, "Save Config", function()
-    if not writefile then notify("Config", "Executor has no writefile", 3) return end
+    if not writefile then notify("Config", "الإكسيوتور ما يدعم writefile", 3) return end
     local ok = pcall(function() writefile(CONFIG_FILE, Http:JSONEncode(Config)) end)
     notify("Config", ok and "Saved" or "Save failed", 2)
 end)
 button(SetPage, "Load Config", function()
-    if not (isfile and readfile and isfile(CONFIG_FILE)) then notify("Config", "No saved config", 3) return end
+    if not (isfile and readfile and isfile(CONFIG_FILE)) then notify("Config", "ما فيه إعدادات محفوظة", 3) return end
     local ok, data = pcall(function() return Http:JSONDecode(readfile(CONFIG_FILE)) end)
     if ok and type(data) == "table" then
         for k, v in pairs(data) do
@@ -1264,15 +1366,15 @@ button(SetPage, "Load Config", function()
                 Config[k] = v
             end
         end
-        notify("Config", "Loaded — re-enable features", 3)
+        notify("Config", "تم التحميل — شغّل الميزات من جديد", 3)
     else
         notify("Config", "Load failed", 3)
     end
 end)
-button(SetPage, "Reset Config", function()
+button(SetPage, "Reset Session", function()
     Ignore = {}
     clearAllESP()
-    notify("Config", "Cleared (rejoin for full reset)", 3)
+    notify("Config", "تم التصفير", 3)
 end)
 
 section(SetPage, "Session")
@@ -1292,7 +1394,7 @@ local Watermark = mk("TextLabel", {
 mk("UIStroke", { Color = Color3.new(0, 0, 0), Thickness = 1, Transparency = 0.5 }, Watermark)
 
 --=====================================================================
--- MENU OPEN/CLOSE + DRAG
+-- MENU TOGGLE + DRAG  (fixed: only toggles when the drag started on the button)
 --=====================================================================
 function setMenu(open)
     MenuOpen = open
@@ -1330,11 +1432,13 @@ mk("TextLabel", {
 
 do
     local dragging, moved, start, origin = false, false, nil, nil
+
     DragBtn.InputBegan:Connect(function(i)
         if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
             dragging, moved, start, origin = true, false, i.Position, DragBtn.Position
         end
     end)
+
     bind(UIS.InputChanged, function(i)
         if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
             local d = i.Position - start
@@ -1342,7 +1446,9 @@ do
             DragBtn.Position = UDim2.new(origin.X.Scale, origin.X.Offset + d.X, origin.Y.Scale, origin.Y.Offset + d.Y)
         end
     end)
+
     bind(UIS.InputEnded, function(i)
+        if not dragging then return end
         if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
             dragging = false
             if not moved then setMenu(not MenuOpen) end
@@ -1369,43 +1475,56 @@ do
 end
 
 --=====================================================================
--- KEYBINDS
+-- KEYBINDS (keyboard + mouse buttons, Escape cancels a capture)
 --=====================================================================
 bind(UIS.InputBegan, function(i, typing)
     if typing then return end
+
     if AwaitingKey then
-        if i.KeyCode ~= Enum.KeyCode.Unknown then
+        if i.UserInputType == Enum.UserInputType.MouseButton1
+            or i.UserInputType == Enum.UserInputType.MouseButton2
+            or i.UserInputType == Enum.UserInputType.MouseButton3 then
             local cb = AwaitingKey
             AwaitingKey = nil
-            cb(i.KeyCode)
+            cb(M(i.UserInputType))
+            return
+        elseif i.KeyCode == Enum.KeyCode.Escape then
+            AwaitingKey = nil
+            return
+        elseif i.KeyCode ~= Enum.KeyCode.Unknown then
+            local cb = AwaitingKey
+            AwaitingKey = nil
+            cb(K(i.KeyCode))
+            return
         end
-        return
     end
+
     if i.KeyCode == Enum.KeyCode.F1 then
         setMenu(not MenuOpen)
-    elseif i.KeyCode == Config.aim.key then
+    elseif keyMatch(i, Config.aim.key) then
         if Config.aim.mode == "Toggle" then
             AimToggled = not AimToggled
             notify("Aimbot", "Toggle " .. (AimToggled and "ON" or "OFF"), 1)
         else
             AimKeyDown = true
         end
-    elseif i.KeyCode == Config.silent.key then
+    elseif keyMatch(i, Config.silent.key) then
         SilentKeyDown = true
         SilentToggled = not SilentToggled
     end
 end)
 
 bind(UIS.InputEnded, function(i)
-    if i.KeyCode == Config.aim.key then AimKeyDown = false end
-    if i.KeyCode == Config.silent.key then SilentKeyDown = false end
+    if keyMatch(i, Config.aim.key) then AimKeyDown = false end
+    if keyMatch(i, Config.silent.key) then SilentKeyDown = false end
 end)
 
 --=====================================================================
 -- UNLOAD
 --=====================================================================
 local function unload()
-    pcall(function() RunService:UnbindFromRenderStep("TopStore_v1_Render") end)
+    pcall(function() RunService:UnbindFromRenderStep("TopStore_Silent") end)
+    pcall(function() RunService:UnbindFromRenderStep("TopStore_Aim") end)
     for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
     Connections = {}
     removeHooks()
@@ -1416,12 +1535,6 @@ end
 
 getgenv().TopStoreV1 = { Unload = unload, Config = Config }
 
---=====================================================================
--- START
---=====================================================================
 selectTab("Aimbot")
 notify("TOP STORE  v1", "F1 يفتح ويقفل المنيو", 5)
 task.delay(0.5, function() notify("Discord", DISCORD, 5) end)
-if not (getrawmetatable and newcclosure) then
-    task.delay(1, function() notify("Silent Aim", "الإكسيوتور ما يدعم الهوكات — بيستخدم كاميرا سناب", 6) end)
-end
