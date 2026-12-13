@@ -1,5 +1,5 @@
 --==================================================
--- TOP STORE | FLY V2
+-- TOP STORE | FLY V2 + NOCLIP
 -- PC + MOBILE
 -- Menu: F1
 --==================================================
@@ -36,6 +36,10 @@ local FlyConnection
 local Humanoid
 local OldPlatformStand
 
+-- Noclip state
+local Noclip = false
+local NoclipConnection
+
 local function Bind(signal, callback)
     local connection = signal:Connect(callback)
     table.insert(Connections, connection)
@@ -57,8 +61,8 @@ if not parentOK then
 end
 
 local Main = Instance.new("Frame")
-Main.Size = UDim2.fromOffset(310, 340)
-Main.Position = UDim2.new(0.5, -155, 0.5, -170)
+Main.Size = UDim2.fromOffset(310, 300)
+Main.Position = UDim2.new(0.5, -155, 0.5, -150)
 Main.BackgroundColor3 = Color3.fromRGB(20, 23, 31)
 Main.BorderSizePixel = 0
 Main.Visible = false
@@ -139,6 +143,13 @@ local SpeedUp = MakeButton(
     UDim2.fromOffset(190, 170)
 )
 
+local NoclipButton = MakeButton(
+    Main,
+    "NOCLIP: OFF",
+    UDim2.new(1, -30, 0, 40),
+    UDim2.fromOffset(15, 220)
+)
+
 local MenuButton = MakeButton(
     GUI,
     "TS",
@@ -198,6 +209,64 @@ end)
 Bind(SpeedUp.MouseButton1Click, function()
     Speed = math.min(500, Speed + 10)
     SpeedLabel.Text = "SPEED: " .. Speed
+end)
+
+-- Noclip
+local function ApplyNoclip()
+    local character = Player.Character
+    if not character then return end
+
+    for _, part in ipairs(character:GetDescendants()) do
+        if part:IsA("BasePart") then
+            part.CanCollide = false
+        end
+    end
+end
+
+local function EnableNoclip()
+    if NoclipConnection then
+        NoclipConnection:Disconnect()
+    end
+
+    Noclip = true
+    NoclipButton.Text = "NOCLIP: ON"
+    NoclipButton.BackgroundColor3 = Color3.fromRGB(60, 170, 90)
+
+    ApplyNoclip()
+
+    NoclipConnection = RunService.Stepped:Connect(function()
+        if not Noclip then return end
+        ApplyNoclip()
+    end)
+end
+
+local function DisableNoclip()
+    Noclip = false
+
+    if NoclipConnection then
+        NoclipConnection:Disconnect()
+        NoclipConnection = nil
+    end
+
+    NoclipButton.Text = "NOCLIP: OFF"
+    NoclipButton.BackgroundColor3 = Color3.fromRGB(40, 45, 58)
+
+    local character = Player.Character
+    if character then
+        for _, part in ipairs(character:GetDescendants()) do
+            if part:IsA("BasePart") then
+                part.CanCollide = true
+            end
+        end
+    end
+end
+
+Bind(NoclipButton.MouseButton1Click, function()
+    if Noclip then
+        DisableNoclip()
+    else
+        EnableNoclip()
+    end
 end)
 
 -- Get character
@@ -374,12 +443,19 @@ Bind(Player.CharacterAdded, function()
     if Flying then
         StopFly()
     end
+
+    -- Re-apply noclip to the fresh character if it was left on
+    if Noclip then
+        task.wait(0.2)
+        ApplyNoclip()
+    end
 end)
 
 -- Cleanup
 _G.TopStoreFly = {
     Unload = function()
         StopFly()
+        DisableNoclip()
 
         for _, connection in ipairs(Connections) do
             pcall(function()
@@ -393,4 +469,4 @@ _G.TopStoreFly = {
     end
 }
 
-print("[TOP STORE] Fly loaded successfully!")
+print("[TOP STORE] Fly + Noclip loaded successfully!")
