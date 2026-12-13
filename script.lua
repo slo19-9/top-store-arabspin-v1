@@ -1,5 +1,5 @@
 --==============================================================
---  TOP STORE  |  FLY
+--  TOP STORE  |  FLY  v1.1
 --  Menu: F1   ·   Credits: top store
 --==============================================================
 
@@ -10,13 +10,13 @@ end
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
+local ContextActionService = game:GetService("ContextActionService")
 local TweenService = game:GetService("TweenService")
 
 local LocalPlayer = Players.LocalPlayer
 
 local ACCENT  = Color3.fromRGB(124, 92, 255)
 local ACCENT2 = Color3.fromRGB(0, 214, 255)
-local BG      = Color3.fromRGB(13, 15, 20)
 local PANEL   = Color3.fromRGB(20, 23, 31)
 local ROW     = Color3.fromRGB(26, 30, 40)
 local OFF     = Color3.fromRGB(40, 45, 58)
@@ -28,11 +28,13 @@ local MIN_SPEED, MAX_SPEED, DEFAULT_SPEED = 10, 500, 70
 local speed = DEFAULT_SPEED
 local flying = false
 local windowOpen = false
+local mode = "cframe"
+local velocity = Vector3.zero
 
 local keys = { forward = false, back = false, left = false, right = false, up = false, down = false }
 
 local connections = {}
-local bv, gyro, renderConn
+local bv, renderConn
 local window, scale, statusText, statusDot, setFlySwitch, flySwitchState, speedLabel, sliderFill, sliderKnob
 
 local function bind(signal, fn)
@@ -66,14 +68,13 @@ if not pcall(function() gui.Parent = game:GetService("CoreGui") end) then
 end
 
 local toastHolder = new("Frame", {
-	Name = "Toasts",
 	AnchorPoint = Vector2.new(0.5, 0),
 	Position = UDim2.new(0.5, 0, 0, 22),
 	Size = UDim2.new(0, 250, 0, 0),
 	AutomaticSize = Enum.AutomaticSize.Y,
 	BackgroundTransparency = 1,
 }, gui)
-new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, toastHolder)
+new("UIListLayout", { Padding = UDim.new(0, 6) }, toastHolder)
 
 local function toast(text)
 	local t = new("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = PANEL, BorderSizePixel = 0 }, toastHolder)
@@ -81,14 +82,13 @@ local function toast(text)
 	local stroke = new("UIStroke", { Color = ACCENT, Thickness = 1 }, t)
 	local lbl = new("TextLabel", {
 		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
-		Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = TEXT, Text = text,
-		TextTransparency = 1,
+		Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = TEXT, Text = text, TextTransparency = 1,
 	}, t)
-	local i = TweenInfo.new(0.22)
+	local i = TweenInfo.new(0.2)
 	TweenService:Create(t, i, { BackgroundTransparency = 0.05 }):Play()
 	TweenService:Create(stroke, i, { Transparency = 0.45 }):Play()
 	TweenService:Create(lbl, i, { TextTransparency = 0 }):Play()
-	task.delay(1.7, function()
+	task.delay(1.6, function()
 		local o = TweenInfo.new(0.3)
 		TweenService:Create(t, o, { BackgroundTransparency = 1 }):Play()
 		TweenService:Create(stroke, o, { Transparency = 1 }):Play()
@@ -98,67 +98,39 @@ local function toast(text)
 	end)
 end
 
--- زر المنيو العائم
 local button = new("TextButton", {
-	Name = "MenuButton",
 	Size = UDim2.fromOffset(46, 46),
 	Position = UDim2.new(0, 22, 0.5, 60),
-	BackgroundColor3 = ACCENT,
-	BorderSizePixel = 0,
-	Text = "",
-	AutoButtonColor = false,
+	BackgroundColor3 = ACCENT, BorderSizePixel = 0, Text = "", AutoButtonColor = false,
 }, gui)
 new("UICorner", { CornerRadius = UDim.new(1, 0) }, button)
-new("UIGradient", {
-	Color = ColorSequence.new(ACCENT, ACCENT2),
-	Rotation = 45,
-}, button)
+new("UIGradient", { Color = ColorSequence.new(ACCENT, ACCENT2), Rotation = 45 }, button)
 new("UIStroke", { Color = Color3.new(1, 1, 1), Transparency = 0.75 }, button)
 new("TextLabel", {
 	Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
 	Font = Enum.Font.GothamBold, TextSize = 15, TextColor3 = Color3.new(1, 1, 1), Text = "TS",
 }, button)
 
---==============================================================
--- النافذة
---==============================================================
-
 window = new("Frame", {
-	Name = "Window",
 	AnchorPoint = Vector2.new(0.5, 0.5),
 	Position = UDim2.fromScale(0.5, 0.5),
-	Size = UDim2.fromOffset(320, 318),
-	BackgroundColor3 = PANEL,
-	BorderSizePixel = 0,
-	Visible = false,
+	Size = UDim2.fromOffset(320, 330),
+	BackgroundColor3 = PANEL, BorderSizePixel = 0, Visible = false,
 }, gui)
-
 scale = new("UIScale", { Scale = 0.9 }, window)
 new("UICorner", { CornerRadius = UDim.new(0, 14) }, window)
 new("UIStroke", { Color = ACCENT, Transparency = 0.65, Thickness = 1 }, window)
-new("UIGradient", {
-	Color = ColorSequence.new(Color3.fromRGB(26, 30, 42), Color3.fromRGB(15, 17, 24)),
-	Rotation = 90,
-}, window)
+new("UIGradient", { Color = ColorSequence.new(Color3.fromRGB(26, 30, 42), Color3.fromRGB(15, 17, 24)), Rotation = 90 }, window)
 
--- الهيدر
-local header = new("Frame", {
-	Size = UDim2.new(1, 0, 0, 52),
-	BackgroundTransparency = 1,
-}, window)
+local header = new("Frame", { Size = UDim2.new(1, 0, 0, 52), BackgroundTransparency = 1 }, window)
 new("Frame", {
-	Size = UDim2.new(1, -28, 0, 1),
-	Position = UDim2.new(0, 14, 1, -1),
-	BackgroundColor3 = Color3.fromRGB(255, 255, 255),
-	BackgroundTransparency = 0.92,
-	BorderSizePixel = 0,
+	Size = UDim2.new(1, -28, 0, 1), Position = UDim2.new(0, 14, 1, -1),
+	BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.92, BorderSizePixel = 0,
 }, header)
 
 local logo = new("Frame", {
-	Size = UDim2.fromOffset(30, 30),
-	Position = UDim2.new(0, 14, 0, 11),
-	BackgroundColor3 = ACCENT,
-	BorderSizePixel = 0,
+	Size = UDim2.fromOffset(30, 30), Position = UDim2.new(0, 14, 0, 11),
+	BackgroundColor3 = ACCENT, BorderSizePixel = 0,
 }, header)
 new("UICorner", { CornerRadius = UDim.new(0, 8) }, logo)
 new("UIGradient", { Color = ColorSequence.new(ACCENT, ACCENT2), Rotation = 45 }, logo)
@@ -168,25 +140,19 @@ new("TextLabel", {
 }, logo)
 
 new("TextLabel", {
-	Size = UDim2.new(1, -100, 0, 18),
-	Position = UDim2.new(0, 52, 0, 10),
+	Size = UDim2.new(1, -100, 0, 18), Position = UDim2.new(0, 52, 0, 10),
 	BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left,
 	Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = TEXT, Text = "TOP STORE",
 }, header)
-
 new("TextLabel", {
-	Size = UDim2.new(1, -100, 0, 14),
-	Position = UDim2.new(0, 52, 0, 27),
+	Size = UDim2.new(1, -100, 0, 14), Position = UDim2.new(0, 52, 0, 27),
 	BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left,
 	Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = MUTED, Text = "Flight Module",
 }, header)
 
--- زر الإغلاق
 local closeBtn = new("TextButton", {
-	Size = UDim2.fromOffset(26, 26),
-	Position = UDim2.new(1, -36, 0, 13),
-	BackgroundColor3 = OFF, BorderSizePixel = 0, Text = "",
-	Font = Enum.Font.GothamBold, AutoButtonColor = false,
+	Size = UDim2.fromOffset(26, 26), Position = UDim2.new(1, -36, 0, 13),
+	BackgroundColor3 = OFF, BorderSizePixel = 0, Text = "", AutoButtonColor = false,
 }, header)
 new("UICorner", { CornerRadius = UDim.new(0, 8) }, closeBtn)
 new("TextLabel", {
@@ -194,34 +160,24 @@ new("TextLabel", {
 	Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = MUTED, Text = "×",
 }, closeBtn)
 
--- الحالة
 local statusBox = new("Frame", {
-	Size = UDim2.new(1, -28, 0, 30),
-	Position = UDim2.new(0, 14, 0, 62),
-	BackgroundColor3 = ROW,
-	BorderSizePixel = 0,
+	Size = UDim2.new(1, -28, 0, 30), Position = UDim2.new(0, 14, 0, 62),
+	BackgroundColor3 = ROW, BorderSizePixel = 0,
 }, window)
 new("UICorner", { CornerRadius = UDim.new(0, 8) }, statusBox)
-
 statusDot = new("Frame", {
-	Size = UDim2.fromOffset(7, 7),
-	Position = UDim2.new(0, 12, 0.5, -3.5),
-	BackgroundColor3 = MUTED,
-	BorderSizePixel = 0,
+	Size = UDim2.fromOffset(7, 7), Position = UDim2.new(0, 12, 0.5, -3.5),
+	BackgroundColor3 = MUTED, BorderSizePixel = 0,
 }, statusBox)
 new("UICorner", { CornerRadius = UDim.new(1, 0) }, statusDot)
-
 statusText = new("TextLabel", {
-	Size = UDim2.new(1, -32, 1, 0),
-	Position = UDim2.new(0, 26, 0, 0),
+	Size = UDim2.new(1, -32, 1, 0), Position = UDim2.new(0, 26, 0, 0),
 	BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left,
 	Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = MUTED, Text = "IDLE",
 }, statusBox)
 
--- صف التفعيل
 local flyRow = new("Frame", {
-	Size = UDim2.new(1, -28, 0, 44),
-	Position = UDim2.new(0, 14, 0, 102),
+	Size = UDim2.new(1, -28, 0, 44), Position = UDim2.new(0, 14, 0, 102),
 	BackgroundColor3 = ROW, BorderSizePixel = 0,
 }, window)
 new("UICorner", { CornerRadius = UDim.new(0, 10) }, flyRow)
@@ -231,10 +187,8 @@ new("TextLabel", {
 	Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = TEXT, Text = "Enable Fly",
 }, flyRow)
 
--- صف السرعة
 local speedRow = new("Frame", {
-	Size = UDim2.new(1, -28, 0, 66),
-	Position = UDim2.new(0, 14, 0, 156),
+	Size = UDim2.new(1, -28, 0, 66), Position = UDim2.new(0, 14, 0, 156),
 	BackgroundColor3 = ROW, BorderSizePixel = 0,
 }, window)
 new("UICorner", { CornerRadius = UDim.new(0, 10) }, speedRow)
@@ -243,7 +197,6 @@ new("TextLabel", {
 	BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left,
 	Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = TEXT, Text = "Speed",
 }, speedRow)
-
 speedLabel = new("TextLabel", {
 	Size = UDim2.fromOffset(56, 20), Position = UDim2.new(1, -70, 0, 8),
 	BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Right,
@@ -255,33 +208,26 @@ local slider = new("Frame", {
 	BackgroundColor3 = Color3.fromRGB(16, 18, 25), BorderSizePixel = 0,
 }, speedRow)
 new("UICorner", { CornerRadius = UDim.new(1, 0) }, slider)
-
 sliderFill = new("Frame", {
 	Size = UDim2.fromScale((DEFAULT_SPEED - MIN_SPEED) / (MAX_SPEED - MIN_SPEED), 1),
 	BackgroundColor3 = ACCENT, BorderSizePixel = 0,
 }, slider)
 new("UICorner", { CornerRadius = UDim.new(1, 0) }, sliderFill)
 new("UIGradient", { Color = ColorSequence.new(ACCENT, ACCENT2) }, sliderFill)
-
 sliderKnob = new("Frame", {
-	Size = UDim2.fromOffset(14, 14),
-	AnchorPoint = Vector2.new(0.5, 0.5),
+	Size = UDim2.fromOffset(14, 14), AnchorPoint = Vector2.new(0.5, 0.5),
 	Position = UDim2.new(sliderFill.Size.X.Scale, 0, 0.5, 0),
 	BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
 }, slider)
 new("UICorner", { CornerRadius = UDim.new(1, 0) }, sliderKnob)
-
 local sliderHit = new("TextButton", {
 	Size = UDim2.new(1, 0, 0, 24), Position = UDim2.new(0, 0, 0.5, -12),
 	BackgroundTransparency = 1, Text = "",
 }, slider)
 
--- الفوتر
 local footer = new("Frame", {
-	Size = UDim2.new(1, -28, 0, 34),
-	Position = UDim2.new(0, 14, 0, 236),
-	BackgroundColor3 = Color3.fromRGB(16, 18, 25),
-	BorderSizePixel = 0,
+	Size = UDim2.new(1, -28, 0, 34), Position = UDim2.new(0, 14, 0, 236),
+	BackgroundColor3 = Color3.fromRGB(16, 18, 25), BorderSizePixel = 0,
 }, window)
 new("UICorner", { CornerRadius = UDim.new(0, 10) }, footer)
 new("TextLabel", {
@@ -289,15 +235,15 @@ new("TextLabel", {
 	BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left,
 	Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = MUTED, Text = "© top store",
 }, footer)
-new("TextLabel", {
+local keyHint = new("TextLabel", {
 	Size = UDim2.fromOffset(56, 18), Position = UDim2.new(1, -70, 0.5, -9),
 	BackgroundColor3 = ROW, Font = Enum.Font.GothamBold, TextSize = 11,
 	TextColor3 = TEXT, Text = "F1",
 }, footer)
-new("UICorner", { CornerRadius = UDim.new(0, 6) }, footer:FindFirstChildOfClass("TextLabel"))
+new("UICorner", { CornerRadius = UDim.new(0, 6) }, keyHint)
 
 --==============================================================
--- منطق الواجهة
+-- الواجهة
 --==============================================================
 
 local function setWindow(open)
@@ -313,21 +259,16 @@ local function setWindow(open)
 	end
 end
 
--- السحب
 local dragging, dragStart, startPos
-local function makeDraggable(handle, target)
-	bind(handle.InputBegan, function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = true
-			dragStart = input.Position
-			startPos = target.Position
-		end
-	end)
-end
-makeDraggable(header, window)
+bind(header.InputBegan, function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging = true
+		dragStart = input.Position
+		startPos = window.Position
+	end
+end)
 
-local buttonDragging, buttonMoved
-local buttonStart, buttonPos
+local buttonDragging, buttonMoved, buttonStart, buttonPos
 bind(button.InputBegan, function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 		buttonDragging = true
@@ -338,9 +279,7 @@ bind(button.InputBegan, function(input)
 end)
 
 bind(UserInputService.InputChanged, function(input)
-	if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
-		return
-	end
+	if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then return end
 	if dragging and dragStart and startPos then
 		local d = input.Position - dragStart
 		window.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
@@ -362,21 +301,16 @@ bind(UserInputService.InputEnded, function(input)
 	end
 end)
 
-bind(closeBtn.MouseButton1Click, function()
-	setWindow(false)
-end)
+bind(closeBtn.MouseButton1Click, function() setWindow(false) end)
 
--- السويتش
 local function makeSwitch(parent, onChange)
 	local track = new("Frame", {
-		Size = UDim2.fromOffset(46, 24),
-		Position = UDim2.new(1, -60, 0.5, -12),
+		Size = UDim2.fromOffset(46, 24), Position = UDim2.new(1, -60, 0.5, -12),
 		BackgroundColor3 = OFF, BorderSizePixel = 0,
 	}, parent)
 	new("UICorner", { CornerRadius = UDim.new(1, 0) }, track)
 	local knob = new("Frame", {
-		Size = UDim2.fromOffset(18, 18),
-		Position = UDim2.new(0, 3, 0.5, -9),
+		Size = UDim2.fromOffset(18, 18), Position = UDim2.new(0, 3, 0.5, -9),
 		BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
 	}, track)
 	new("UICorner", { CornerRadius = UDim.new(1, 0) }, knob)
@@ -393,7 +327,6 @@ local function makeSwitch(parent, onChange)
 	return set
 end
 
--- السلايدر
 local sliderDragging = false
 local function applySlider(x)
 	local rel = math.clamp((x - slider.AbsolutePosition.X) / math.max(slider.AbsoluteSize.X, 1), 0, 1)
@@ -424,6 +357,8 @@ end)
 -- الطيران
 --==============================================================
 
+local saved = { walk = 16, jump = 50, power = nil, anchored = false }
+
 local function setStatus(text, active)
 	statusText.Text = text
 	statusText.TextColor3 = active and ACCENT2 or MUTED
@@ -433,65 +368,107 @@ end
 local function getParts()
 	local char = LocalPlayer.Character
 	if not char then return nil end
-	local hrp = char:FindFirstChild("HumanoidRootPart")
+	local root = char:FindFirstChild("HumanoidRootPart")
 	local hum = char:FindFirstChildOfClass("Humanoid")
-	if not hrp or not hum then return nil end
-	return hrp, hum
+	if not root or not hum then return nil end
+	return root, hum
+end
+
+local function setMode(m, root)
+	mode = m
+	if m == "physics" then
+		if not bv and root then
+			bv = new("BodyVelocity", {
+				MaxForce = Vector3.new(9e9, 9e9, 9e9),
+				Velocity = Vector3.zero,
+				P = 1250,
+			}, root)
+		end
+	else
+		if bv then bv:Destroy(); bv = nil end
+	end
 end
 
 local function stopFly()
 	flying = false
 	if renderConn then renderConn:Disconnect(); renderConn = nil end
 	if bv then bv:Destroy(); bv = nil end
-	if gyro then gyro:Destroy(); gyro = nil end
-	local _, hum = getParts()
-	if hum then hum.PlatformStand = false end
+	velocity = Vector3.zero
+
+	local root, hum = getParts()
+	if hum then
+		hum.PlatformStand = false
+		hum.AutoRotate = true
+		hum.WalkSpeed = saved.walk
+		if saved.power then hum.JumpPower = saved.jump end
+	end
+	if root and saved.anchored then root.Anchored = true end
+
 	for k in pairs(keys) do keys[k] = false end
 	setStatus("IDLE", false)
 end
 
 local function startFly()
-	local hrp, hum = getParts()
-	if not hrp or not hum then return false end
+	local root, hum = getParts()
+	if not root or not hum then return false end
+
+	saved.walk = hum.WalkSpeed
+	saved.jump = hum.JumpPower
+	saved.power = hum.JumpPower
+	saved.anchored = root.Anchored
+	if root.Anchored then root.Anchored = false end
 
 	flying = true
+	mode = "cframe"
+	velocity = Vector3.zero
+
 	hum.PlatformStand = true
+	hum.AutoRotate = false
+	hum.WalkSpeed = 0
+	hum.JumpPower = 0
 
-	bv = new("BodyVelocity", {
-		MaxForce = Vector3.new(9e9, 9e9, 9e9),
-		Velocity = Vector3.zero,
-		P = 1250,
-	}, hrp)
+	local startPos = root.Position
+	local testTime, testMove = 0, 0
 
-	gyro = new("BodyGyro", {
-		MaxTorque = Vector3.new(9e9, 9e9, 9e9),
-		C = hrp.CFrame,
-		P = 3000,
-		D = 500,
-	}, hrp)
+	renderConn = RunService.RenderStepped:Connect(function(dt)
+		local char = LocalPlayer.Character
+		local r = char and char:FindFirstChild("HumanoidRootPart")
+		if not r or not flying then return end
+		dt = math.min(dt, 0.1)
 
-	local cam = workspace.CurrentCamera
-	renderConn = RunService.RenderStepped:Connect(function()
-		local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-		if not root or not bv or not gyro then return end
-		local c = workspace.CurrentCamera or cam
-		if not c then return end
+		local cam = workspace.CurrentCamera
+		if not cam then return end
+		local cf = cam.CFrame
 
 		local move = Vector3.zero
-		if keys.forward then move += c.CFrame.LookVector end
-		if keys.back then move -= c.CFrame.LookVector end
-		if keys.right then move += c.CFrame.RightVector end
-		if keys.left then move -= c.CFrame.RightVector end
+		if keys.forward then move += cf.LookVector end
+		if keys.back then move -= cf.LookVector end
+		if keys.right then move += cf.RightVector end
+		if keys.left then move -= cf.RightVector end
 		if keys.up then move += Vector3.yAxis end
 		if keys.down then move -= Vector3.yAxis end
 
-		if move.Magnitude > 0 then
-			bv.Velocity = move.Unit * speed
+		local target = move.Magnitude > 0 and move.Unit * speed or Vector3.zero
+		velocity = velocity:Lerp(target, math.min(dt * 12, 1))
+
+		if mode == "cframe" then
+			local flat = Vector3.new(cf.LookVector.X, 0, cf.LookVector.Z)
+			local pos = r.Position + velocity * dt
+			local rot = flat.Magnitude > 0.01 and CFrame.lookAt(pos, pos + flat.Unit) or r.CFrame.Rotation
+			r.CFrame = rot + pos
 		else
-			bv.Velocity = Vector3.zero
+			if bv then bv.Velocity = velocity end
 		end
 
-		gyro.CFrame = CFrame.new(root.Position, root.Position + c.CFrame.LookVector)
+		-- كشف التعارض مع حركة اللعبة
+		if move.Magnitude > 0 then
+			testTime += dt
+			testMove = math.max(testMove, (r.Position - startPos).Magnitude)
+			if testTime > 0.9 and testMove < 3 and mode == "cframe" then
+				setMode("physics", r)
+				toast("Switched to physics mode")
+			end
+		end
 	end)
 
 	setStatus("FLYING", true)
@@ -513,7 +490,7 @@ setFlySwitch = makeSwitch(flyRow, function(value)
 end)
 
 --==============================================================
--- الإدخال
+-- الإدخال (بدون حجب gameProcessed)
 --==============================================================
 
 local keyMap = {
@@ -521,18 +498,22 @@ local keyMap = {
 	[Enum.KeyCode.S] = "back",
 	[Enum.KeyCode.A] = "left",
 	[Enum.KeyCode.D] = "right",
+	[Enum.KeyCode.Up] = "forward",
+	[Enum.KeyCode.Down] = "back",
 	[Enum.KeyCode.Space] = "up",
 	[Enum.KeyCode.LeftControl] = "down",
 	[Enum.KeyCode.LeftShift] = "down",
+	[Enum.KeyCode.Q] = "down",
+	[Enum.KeyCode.E] = "up",
 }
 
-bind(UserInputService.InputBegan, function(input, processed)
+bind(UserInputService.InputBegan, function(input)
 	if input.KeyCode == Enum.KeyCode.F1 then
 		setWindow(not windowOpen)
 		return
 	end
-	if processed then return end
 	if not flying then return end
+	if UserInputService:GetFocusedTextBox() then return end
 	local k = keyMap[input.KeyCode]
 	if k then keys[k] = true end
 end)
@@ -542,11 +523,21 @@ bind(UserInputService.InputEnded, function(input)
 	if k then keys[k] = false end
 end)
 
+-- احتياط ثاني: ربط بأولوية عالية حتى لو اللعبة تستهلك المفاتيح
+ContextActionService:BindActionAtPriority("TSFlyMove", function(_, state, input)
+	if not flying then return Enum.ContextActionResult.Pass end
+	local k = keyMap[input.KeyCode]
+	if not k then return Enum.ContextActionResult.Pass end
+	keys[k] = (state == Enum.UserInputState.Begin)
+	return Enum.ContextActionResult.Pass
+end, false, Enum.ContextActionPriority.High.Value,
+	Enum.KeyCode.W, Enum.KeyCode.A, Enum.KeyCode.S, Enum.KeyCode.D,
+	Enum.KeyCode.Space, Enum.KeyCode.LeftControl, Enum.KeyCode.LeftShift, Enum.KeyCode.Q, Enum.KeyCode.E)
+
 -- لوحة الجوال
 if UserInputService.TouchEnabled then
 	local pad = new("Frame", {
-		Size = UDim2.new(1, -28, 0, 34),
-		Position = UDim2.new(0, 14, 0, 278),
+		Size = UDim2.new(1, -28, 0, 34), Position = UDim2.new(0, 14, 0, 278),
 		BackgroundTransparency = 1,
 	}, window)
 	new("UIListLayout", {
@@ -554,14 +545,10 @@ if UserInputService.TouchEnabled then
 		HorizontalAlignment = Enum.HorizontalAlignment.Center,
 		Padding = UDim.new(0, 6),
 	}, pad)
-
-	local labels = { { "◀", "left" }, { "▲", "up" }, { "▼", "down" }, { "▶", "right" } }
-	for _, data in ipairs(labels) do
+	for _, data in ipairs({ { "◀", "left" }, { "▲", "up" }, { "▼", "down" }, { "▶", "right" } }) do
 		local b = new("TextButton", {
-			Size = UDim2.fromOffset(46, 30),
-			BackgroundColor3 = ROW, BorderSizePixel = 0,
-			Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = TEXT, Text = data[1],
-			AutoButtonColor = false,
+			Size = UDim2.fromOffset(46, 30), BackgroundColor3 = ROW, BorderSizePixel = 0,
+			Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = TEXT, Text = data[1], AutoButtonColor = false,
 		}, pad)
 		new("UICorner", { CornerRadius = UDim.new(0, 8) }, b)
 		bind(b.InputBegan, function(input)
@@ -573,7 +560,6 @@ if UserInputService.TouchEnabled then
 	end
 end
 
--- إعادة الضبط عند الموت
 bind(LocalPlayer.CharacterAdded, function()
 	if flying then
 		stopFly()
@@ -583,16 +569,11 @@ bind(LocalPlayer.CharacterAdded, function()
 	end
 end)
 
---==============================================================
--- الإغلاق
---==============================================================
-
 _G.TopStoreFly = {
 	Unload = function()
 		pcall(stopFly)
-		for _, c in ipairs(connections) do
-			pcall(function() c:Disconnect() end)
-		end
+		pcall(function() ContextActionService:UnbindAction("TSFlyMove") end)
+		for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
 		connections = {}
 		if gui then gui:Destroy() end
 		_G.TopStoreFly = nil
